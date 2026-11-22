@@ -538,6 +538,41 @@ describe("permission-modes extension: tool_call gate", () => {
       expect(out).not.toContain("1. Allow");
       expect(out).not.toContain("shift+tab allow all");
     });
+    it("path-blocked bash still gets the shell panel, not the file-copy list", async () => {
+      await switchMode("default");
+      let capturedFactory:
+        | ((
+            tui: unknown,
+            theme: unknown,
+            keybindings: unknown,
+            done: (r: unknown) => void,
+          ) => { render(w: number): string[] })
+        | undefined;
+      const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+      const command = "touch ../outside-dir/main.tex";
+      const result = await pi.simulateToolCall(
+        "bash",
+        { command, description: "Create the manuscript" },
+        pi.fakeCtxFor({
+          cwd,
+          ui: {
+            ...pi.ui,
+            custom: async (factory: (t: unknown, th: unknown, k: unknown, d: (r: unknown) => void) => unknown) => {
+              capturedFactory = factory as typeof capturedFactory;
+              return "No" as never;
+            },
+          } as any,
+        }),
+      );
+      expect(result).toMatchObject({ block: true });
+      const out = capturedFactory!({}, theme, undefined, () => {}).render(80).join("\n");
+      expect(out).toContain("Bash command");
+      expect(out).toContain(command);
+      expect(out).toContain("was blocked. For security, Pi may only");
+      expect(out).toContain("Yes, and don't ask again for: touch *");
+      expect(out).not.toContain("allow all edits in");
+      expect(out).not.toContain("shift+tab allow all");
+    });
     it("bash 'Yes' proceeds without adding a rule", async () => {
       await switchMode("default");
       const result = await pi.simulateToolCall(

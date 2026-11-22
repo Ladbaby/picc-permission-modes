@@ -959,25 +959,24 @@ function adaptPiResult(
         : { type: "other", reason: r.message },
     };
   }
-  if (r.decisionReason?.type === "rule") {
+  const reason = r.decisionReason;
+  if (reason?.type === "rule") {
     return {
       allowed: false,
       decisionReason: {
         type: "rule",
-        rule: permissionRuleValueToString(r.decisionReason.rule.ruleValue),
+        rule: permissionRuleValueToString(reason.rule.ruleValue),
       },
     };
   }
-  return {
-    allowed: false,
-    decisionReason:
-      r.decisionReason?.type === "other"
-        ? { type: "other", reason: r.decisionReason.reason }
-        : {
-            type: "other",
-            reason: "path not permitted by current permission rules",
-          },
-  };
+  // Only "other" and "safetyCheck" carry a user-facing explanation. Every other
+  // reason (workingDir, mode, hook, ...) must fall through with no reason so the
+  // caller renders the standard "<command> in '<path>' was blocked. For security,
+  // Pi may only ..." message instead of a bare placeholder sentence.
+  if (reason?.type === "other" || reason?.type === "safetyCheck") {
+    return { allowed: false, decisionReason: { type: "other", reason: reason.reason } };
+  }
+  return { allowed: false };
 }
 function reasonOfRule(
   r: PermissionResult,

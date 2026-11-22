@@ -1109,10 +1109,15 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
           : `Permission prompts are not available in this context; ${tool} cannot run without UI.`;
       return { block: true, reason };
     }
-    const filePath =
-      extractToolPath(input) || (decision.blockedPath ?? "");
+    // A path-blocked bash ask carries a `blockedPath`, so keying the dialog off
+    // "is there a path?" would misroute it into the file-copy prompt. Bash always
+    // gets the shell prompt (command panel + "don't ask again for <prefix>"),
+    // matching Claude Code regardless of why the command was blocked.
+    const isBashPrompt = tool === "bash";
+    const filePath = isBashPrompt
+      ? ""
+      : extractToolPath(input) || (decision.blockedPath ?? "");
     let options: string[];
-    const isBashPrompt = tool === "bash" && !filePath;
     if (filePath) {
       const isRead =
         tool === "read" || tool === "grep" || tool === "find" || tool === "ls";

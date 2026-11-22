@@ -55,6 +55,34 @@ describe("checkPathConstraints: reads outside allowed scope prompt", () => {
     expect(behavior("cat /outside/core/*.js")).toBe("ask");
   });
 });
+describe("checkPathConstraints: out-of-cwd writes explain the block", () => {
+  function ask(command: string) {
+    const r = checkPathConstraints(
+      { command },
+      cwd,
+      buildContext("default"),
+      commandHasAnyCd(command),
+    );
+    if (r.behavior !== "ask") throw new Error(`expected ask, got ${r.behavior}`);
+    return r;
+  }
+  // Regression: the adapter used to synthesize a bare "path not permitted by
+  // current permission rules" reason for *every* non-rule denial, which
+  // suppressed the standard "was blocked ... may only ..." explanation that
+  // Claude Code shows.
+  it("reports the standard 'was blocked' message, not a placeholder", () => {
+    for (const command of [
+      "touch ../overleaf-toolkit/main.tex",
+      "mkdir ../overleaf-toolkit",
+      "rm -rf ../overleaf-toolkit/",
+    ]) {
+      const r = ask(command);
+      expect(r.message).not.toBe("path not permitted by current permission rules");
+      expect(r.message).toContain("was blocked. For security, Pi may only");
+      expect(r.message).toContain("allowed working directories for this session");
+    }
+  });
+});
 describe("checkPathConstraints: deny rules block bash reads", () => {
   it("denies a read under a Read(...) deny rule", () => {
     expect(
