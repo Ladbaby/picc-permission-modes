@@ -111,7 +111,7 @@ export function makeExitPlanModeTool(state: ExitPlanModeState) {
         };
       }
       let result: ExitPlanModeDialogResult;
-      if (ctx.hasUI) {
+      if (ctx.hasUI && ctx.mode === "tui") {
         const planPath = getPlanFilePath(ctx.sessionManager.getSessionId());
         const factory = createExitPlanModeDialogFactory(
           planText,
@@ -148,6 +148,9 @@ export function makeExitPlanModeTool(state: ExitPlanModeState) {
           },
         });
       } else {
+        // rpc/json/print UI contexts cannot host a custom component
+        // (`ui.custom()` resolves `undefined`), so ask through `ui.select`,
+        // which the host renders as a question card.
         const choice = await ctx.ui.select(
           "Plan ready — what next?",
           OPTIONS_HEADLESS,

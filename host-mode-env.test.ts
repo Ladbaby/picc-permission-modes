@@ -153,18 +153,25 @@ describe("host permission mode via PICC_PERMISSION_MODE survives session_start (
     else process.env.PICC_PERMISSION_MODE = prev;
   });
 
-  function rpcCtx(branch: Array<{ type: string; data: unknown }> = []) {
+  function rpcCtx(
+    branch: Array<{ type: string; data: unknown }> = [],
+    selected?: string,
+  ) {
     const branchEntries = branch.map((e) => ({
       type: "custom",
       customType: e.type,
       data: e.data,
     }));
-    return {
+    const selectCalls: Array<{ title: string; options: string[] }> = [];
+    const ctx = {
       cwd,
       hasUI: true,
       mode: "rpc" as const,
       ui: {
-        select: async () => "Block",
+        select: async (title: string, options: string[]) => {
+          selectCalls.push({ title, options });
+          return selected;
+        },
         confirm: async () => false,
         notify: () => {},
         editor: async () => undefined,
@@ -187,17 +194,19 @@ describe("host permission mode via PICC_PERMISSION_MODE survives session_start (
       },
       model: undefined,
     };
+    return { ctx, selectCalls };
   }
 
   async function runSession(c: {
     reason: string;
     branch?: Array<{ type: string; data: unknown }>;
     env?: string;
+    selected?: string;
   }) {
     if (c.env !== undefined) process.env.PICC_PERMISSION_MODE = c.env;
     const pi = makeFakePi();
     permissionModesExtension(pi as never);
-    const ctx = rpcCtx(c.branch ?? []);
+    const { ctx, selectCalls } = rpcCtx(c.branch ?? [], c.selected);
     for (const h of pi.handlers.get("session_start") ?? []) {
       await h({ reason: c.reason }, ctx);
     }
@@ -208,7 +217,7 @@ describe("host permission mode via PICC_PERMISSION_MODE survives session_start (
       }
       return undefined;
     };
-    return { pi, ctx, runCall };
+    return { pi, ctx, selectCalls, runCall };
   }
 
   it("env bypassPermissions outranks a persisted default on resume (the hapi bug)", async () => {
@@ -230,14 +239,32 @@ describe("host permission mode via PICC_PERMISSION_MODE survives session_start (
     expect(await runCall("bash", { command: "npm test" })).toBeUndefined();
   });
 
-  it("env default still yields the dismissed-dialog path in rpc (proves the harness)", async () => {
-    const { runCall } = await runSession({
+  it("env default prompts through ui.select in rpc (not a dismissed custom dialog)", async () => {
+    const { runCall, selectCalls } = await runSession({
       reason: "resume",
       branch: [{ type: "modes", data: { mode: "bypassPermissions" } }],
       env: "default",
+      selected: "No",
     });
     const result = await runCall("bash", { command: "npm test" });
-    expect(result).toMatchObject({ block: true, reason: "user dismissed dialog" });
+    expect(result).toMatchObject({ block: true });
+    expect(result?.reason).not.toBe("user dismissed dialog");
+    expect(selectCalls).toHaveLength(1);
+    expect(selectCalls[0]!.options).toEqual([
+      "Yes",
+      "Yes, and don't ask again for: npm *",
+      "No",
+    ]);
+  });
+
+  it("rpc select 'Yes' allows the bash call", async () => {
+    const { runCall } = await runSession({
+      reason: "resume",
+      branch: [{ type: "modes", data: { mode: "default" } }],
+      env: "default",
+      selected: "Yes",
+    });
+    expect(await runCall("bash", { command: "npm test" })).toBeUndefined();
   });
 
   it("no env: a resumed session still restores its persisted mode", async () => {

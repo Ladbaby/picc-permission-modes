@@ -1215,29 +1215,37 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
         };
       }
     }
-    const choice = await ctx.ui.custom<FilePermissionChoice>(
-      createFilePermissionDialogFactory({
-        message: decision.message,
-        description: bashDescription,
-        options,
-        ...(panel ?? {}),
-        ...(isBashPrompt
-          ? {
-              showBashPanel: true,
-              command: bashCommand ?? "",
-              question: "Do you want to proceed?",
-              ...(decision.message &&
-              !decision.message.startsWith("Allow bash command?")
-                ? { note: decision.message }
+    // pi's rpc mode (hapi's pi adapter) cannot host a custom component: its
+    // `ui.custom()` always resolves `undefined`, so a dialog built on it looks
+    // like the user hit Esc ("user dismissed dialog") no matter what the host
+    // actually answered. The rpc UI context does implement `select`, which the
+    // host renders as a question card — so use that whenever mode isn't "tui".
+    const choice =
+      ctx.mode === "tui"
+        ? await ctx.ui.custom<FilePermissionChoice>(
+            createFilePermissionDialogFactory({
+              message: decision.message,
+              description: bashDescription,
+              options,
+              ...(panel ?? {}),
+              ...(isBashPrompt
+                ? {
+                    showBashPanel: true,
+                    command: bashCommand ?? "",
+                    question: "Do you want to proceed?",
+                    ...(decision.message &&
+                    !decision.message.startsWith("Allow bash command?")
+                      ? { note: decision.message }
+                      : {}),
+                  }
                 : {}),
-            }
-          : {}),
-      }),
-      {
-        overlay: true,
-        overlayOptions: { anchor: "bottom-center", width: "100%" },
-      },
-    );
+            }),
+            {
+              overlay: true,
+              overlayOptions: { anchor: "bottom-center", width: "100%" },
+            },
+          )
+        : await ctx.ui.select(decision.message, options);
     if (!choice) return { block: true, reason: "user dismissed dialog" };
     if (choice === "Allow" || choice === "Yes") return undefined;
     if (isBashPrompt && choice.startsWith("Yes, and don't ask again for: ")) {
