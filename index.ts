@@ -129,7 +129,7 @@ import {
 } from "./types.ts";
 import { makeEnterPlanModeTool } from "./enterPlanModeTool.ts";
 import { makeExitPlanModeTool } from "./exitPlanModeTool.ts";
-import { hasPlanHost, HOST_MODE_REQUEST, requestPlanHost, type HostModeRequest } from "./headlessPlanHost.ts";
+import { hasPlanHost, hasHostAsk, HOST_MODE_REQUEST, requestHostAsk, requestPlanHost, type HostModeRequest } from "./headlessPlanHost.ts";
 import { modeMetaTitle } from "./modeMeta.ts";
 import {
   createFilePermissionDialogFactory,
@@ -667,9 +667,24 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
     }
     return "default";
   }
+  /**
+   * May a headless "ask" be handed to the host instead of failing closed?
+   *
+   * True only when the host advertises the `can_use_tool` channel (the
+   * picc-claude-shim under hapi/T3) *and* the mode allows a human to say yes.
+   * Plan mode is excluded on purpose: a host prompt there would let the user
+   * approve a write plan mode forbids.
+   */
+  function canDelegateToHost(ctx: ExtensionContext): boolean {
+    return state.ctx.mode !== "plan" && hasHostAsk(pi.events, ctx);
+  }
   function gateContext(callCtx: ExtensionContext): ReturnType<typeof buildContext> {
     if (callCtx.hasUI) return state.ctx;
     if (state.ctx.shouldAvoidPermissionPrompts) return state.ctx;
+    // A headless session whose host answers `can_use_tool` is not a subagent:
+    // the host owns the prompt, so "ask" decisions must stay ask and be
+    // delegated instead of auto-denied.
+    if (canDelegateToHost(callCtx)) return state.ctx;
     return { ...state.ctx, shouldAvoidPermissionPrompts: true };
   }
   pi.on("tool_call", async (event, ctx): Promise<{ block: true; reason: string } | undefined> => {
@@ -720,7 +735,7 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
       return askAutoClassifier(event.toolCallId, tool, input, ctx);
     }
     if (currentMode === "bypassPermissions") {
-      return applyBypassGate(tool, input, ctx);
+      return applyBypassGate(tool, input, ctx, event.toolCallId);
     }
     const decision = computeDecision(tool, input, gateContext(ctx), "edit", ctx.cwd);
     if (decision.behavior === "allow") return undefined;
@@ -730,7 +745,7 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
     if (currentMode === "plan") {
       return askAutoClassifier(event.toolCallId, tool, input, ctx);
     }
-    return askUserPermission(decision, tool, input, ctx);
+    return askUserPermission(decision, tool, input, ctx, event.toolCallId);
   });
   pi.on("tool_result", async (event, ctx) => {
     if (event.toolName === "EnterPlanMode") {
@@ -965,7 +980,8 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
     tool: string,
     input: Record<string, unknown>,
     ctx: ExtensionContext,
-  ): { block: true; reason: string } | undefined {
+    toolCallId?: string,
+  ): Promise<{ block: true; reason: string } | undefined> | { block: true; reason: string } | undefined {
     if (REQUIRES_USER_INTERACTION.has(tool)) return undefined;
     if (tool !== "edit" && tool !== "write" && tool !== "bash") return undefined;
     const decision = computeDecision(tool, input, state.ctx, "edit");
@@ -978,10 +994,10 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
       decision.decisionReason?.type === "rule" &&
       decision.decisionReason.rule.ruleBehavior === "ask"
     ) {
-      return askUserPermission(decision, tool, input, ctx);
+      return askUserPermission(decision, tool, input, ctx, toolCallId);
     }
     if (decision.decisionReason?.type === "safetyCheck") {
-      return askUserPermission(decision, tool, input, ctx);
+      return askUserPermission(decision, tool, input, ctx, toolCallId);
     }
     return undefined;
   }
@@ -1032,6 +1048,7 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
           tool,
           input,
           ctx,
+          toolCallId,
         );
       }
       if (result.shouldFallbackToPrompt) {
@@ -1048,6 +1065,7 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
           tool,
           input,
           ctx,
+          toolCallId,
         );
       }
       if (result.block) {
@@ -1101,8 +1119,25 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
     tool: string,
     input: Record<string, unknown>,
     ctx: ExtensionContext,
+    toolCallId?: string,
   ): Promise<{ block: true; reason: string } | undefined> {
     if (!ctx.hasUI) {
+      // A headless host that answers `can_use_tool` (picc-claude-shim under
+      // hapi/T3) owns the prompt: delegate instead of auto-denying. Without
+      // that transport (a real subagent, a plain RPC session) keep failing
+      // closed with the existing message.
+      if (canDelegateToHost(ctx)) {
+        const hostDecision = await requestHostAsk(
+          pi.events,
+          tool,
+          toolCallId,
+          input,
+          ctx.signal,
+        );
+        return hostDecision.behavior === "allow"
+          ? undefined
+          : { block: true, reason: hostDecision.message };
+      }
       const reason =
         decision.decisionReason?.type === "asyncAgent"
           ? decision.message

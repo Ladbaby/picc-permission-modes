@@ -11,7 +11,7 @@ import { join, sep, dirname } from "node:path";
 import * as path from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
-import { PLAN_HOST_CAPABILITY, PLAN_HOST_REQUEST, HOST_MODE_REQUEST, type HostModeRequest, type PlanHostRequest } from "./headlessPlanHost.ts";
+import { PLAN_HOST_CAPABILITY, PLAN_HOST_REQUEST, HOST_MODE_REQUEST, HOST_ASK_CAPABILITY, HOST_ASK_REQUEST, type HostAskRequest, type HostModeRequest, type PlanHostRequest } from "./headlessPlanHost.ts";
 import permissionModesExtension, { loadSubagentModeConfig, setInteractiveModeForTests, CLASSIFIER_NOTE_MARKER } from "./index.ts";
 import {
   buildContext,
@@ -455,6 +455,84 @@ describe("permission-modes extension: tool_call gate", () => {
     });
     it("respects an explicit Bash allow rule even in a default-mode subagent", async () => {
       await startHeadlessSession("default");
+      const headlessCtx = pi.fakeCtxFor({ cwd, hasUI: false });
+      const result = await pi.simulateToolCall("bash", { command: "npm test" }, headlessCtx);
+      expect(result).toMatchObject({ block: true });
+    });
+    it("delegates an ask to a headless host that speaks can_use_tool", async () => {
+      await startHeadlessSession("default");
+      const asks: Array<{ toolName: string; toolCallId?: string }> = [];
+      pi.events.on(HOST_ASK_CAPABILITY, (data) => {
+        (data as { available: boolean }).available = true;
+      });
+      pi.events.on(HOST_ASK_REQUEST, (data) => {
+        const request = data as unknown as HostAskRequest;
+        request.handled = true;
+        asks.push({ toolName: request.toolName, toolCallId: request.toolCallId });
+        request.respond({ behavior: "allow" });
+      });
+      const headlessCtx = pi.fakeCtxFor({ cwd, hasUI: false });
+      const result = await pi.simulateToolCall(
+        "bash",
+        { command: "npm test" },
+        headlessCtx,
+        "call-42",
+      );
+      expect(result).toBeUndefined();
+      expect(asks).toEqual([{ toolName: "bash", toolCallId: "call-42" }]);
+    });
+    it("blocks a host-delegated ask the host denies", async () => {
+      await startHeadlessSession("default");
+      pi.events.on(HOST_ASK_CAPABILITY, (data) => {
+        (data as { available: boolean }).available = true;
+      });
+      pi.events.on(HOST_ASK_REQUEST, (data) => {
+        const request = data as unknown as HostAskRequest;
+        request.handled = true;
+        request.respond({ behavior: "deny", message: "nope" });
+      });
+      const headlessCtx = pi.fakeCtxFor({ cwd, hasUI: false });
+      const result = await pi.simulateToolCall("bash", { command: "npm test" }, headlessCtx);
+      expect(result).toMatchObject({ block: true, reason: "nope" });
+    });
+    it("keeps plan mode fail-closed even when a host could answer", async () => {
+      await startHeadlessSession("default");
+      const headlessCtx = pi.fakeCtxFor({ cwd, hasUI: false });
+      pi.events.on(PLAN_HOST_CAPABILITY, (data) => {
+        (data as { available: boolean }).available = true;
+      });
+      pi.events.on(HOST_ASK_CAPABILITY, (data) => {
+        (data as { available: boolean }).available = true;
+      });
+      let asked = false;
+      pi.events.on(HOST_ASK_REQUEST, (data) => {
+        asked = true;
+        const request = data as unknown as HostAskRequest;
+        request.handled = true;
+        request.respond({ behavior: "allow" });
+      });
+      await new Promise<void>((resolve, reject) => {
+        const request: HostModeRequest = {
+          mode: "plan",
+          ctx: headlessCtx,
+          handled: false,
+          respond: (error) => (error ? reject(new Error(error)) : resolve()),
+        };
+        pi.events.emit(HOST_MODE_REQUEST, request);
+        expect(request.handled).toBe(true);
+      });
+      const result = await pi.simulateToolCall("bash", { command: "npm test" }, headlessCtx);
+      expect(result).toMatchObject({ block: true });
+      expect(asked).toBe(false);
+    });
+    it("fails closed without a host ask channel even if a stray listener answers", async () => {
+      await startHeadlessSession("default");
+      // No capability advertised: a listener that would approve must never be consulted.
+      pi.events.on(HOST_ASK_REQUEST, (data) => {
+        const request = data as unknown as HostAskRequest;
+        request.handled = true;
+        request.respond({ behavior: "allow" });
+      });
       const headlessCtx = pi.fakeCtxFor({ cwd, hasUI: false });
       const result = await pi.simulateToolCall("bash", { command: "npm test" }, headlessCtx);
       expect(result).toMatchObject({ block: true });
