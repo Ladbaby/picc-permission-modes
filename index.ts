@@ -1539,6 +1539,13 @@ export default function permissionModesExtension(pi: ExtensionAPI): void {
       restoreState(ctx);
     }
     applyRepoPermissions(state.originalCwd);
+    // The host's `PICC_PERMISSION_MODE` is an explicit instruction for this
+    // process, so it outranks the mode just restored from a session file.
+    // Without this a resumed session (pi --mode rpc --session <id>, which is
+    // how hapi's pi adapter starts pi) silently reverted to its persisted
+    // "default", and every non-read-only bash call became a prompt — one that
+    // rpc mode cannot render, so it surfaced as "user dismissed dialog".
+    applyHostModeFromEnv();
     applyFlagOverride();
     if (!ctx.hasUI) {
       const subMode = resolveSubagentMode();

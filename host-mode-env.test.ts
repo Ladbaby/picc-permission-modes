@@ -131,3 +131,120 @@ describe("host permission mode via PICC_PERMISSION_MODE (headless, no session_st
     expect(result).toMatchObject({ block: true });
   });
 });
+
+/**
+ * hapi's own pi adapter runs `pi --mode rpc`, which DOES fire `session_start`
+ * (with a real UI context, so `hasUI === true`) and resumes persisted sessions
+ * via `--session <id>`. A session file that last persisted "default" used to
+ * overwrite the host's `PICC_PERMISSION_MODE`, so the process silently fell
+ * back to default: every non-read-only bash became a prompt, and rpc mode
+ * cannot render a custom dialog (`ui.custom()` resolves `undefined`), so the
+ * tool call ended as "user dismissed dialog".
+ */
+describe("host permission mode via PICC_PERMISSION_MODE survives session_start (rpc host)", () => {
+  const cwd = process.cwd();
+  const prev = process.env.PICC_PERMISSION_MODE;
+
+  beforeEach(() => {
+    delete process.env.PICC_PERMISSION_MODE;
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.PICC_PERMISSION_MODE;
+    else process.env.PICC_PERMISSION_MODE = prev;
+  });
+
+  function rpcCtx(branch: Array<{ type: string; data: unknown }> = []) {
+    const branchEntries = branch.map((e) => ({
+      type: "custom",
+      customType: e.type,
+      data: e.data,
+    }));
+    return {
+      cwd,
+      hasUI: true,
+      mode: "rpc" as const,
+      ui: {
+        select: async () => "Block",
+        confirm: async () => false,
+        notify: () => {},
+        editor: async () => undefined,
+        // pi's rpc UI context cannot host a custom component.
+        custom: async <T,>(): Promise<T> => undefined as unknown as T,
+        setStatus: () => {},
+        setWidget: () => {},
+        setFooter: () => {},
+        setWorkingMessage: () => {},
+        theme: {
+          fg: (_r: string, t: string) => t,
+          bold: (t: string) => t,
+          strikethrough: (t: string) => t,
+        },
+      },
+      sessionManager: {
+        getSessionId: () => "host-mode-rpc-test",
+        getBranch: () => branchEntries,
+        getGitBranch: () => "",
+      },
+      model: undefined,
+    };
+  }
+
+  async function runSession(c: {
+    reason: string;
+    branch?: Array<{ type: string; data: unknown }>;
+    env?: string;
+  }) {
+    if (c.env !== undefined) process.env.PICC_PERMISSION_MODE = c.env;
+    const pi = makeFakePi();
+    permissionModesExtension(pi as never);
+    const ctx = rpcCtx(c.branch ?? []);
+    for (const h of pi.handlers.get("session_start") ?? []) {
+      await h({ reason: c.reason }, ctx);
+    }
+    const runCall = async (toolName: string, input: Record<string, unknown>) => {
+      for (const h of pi.handlers.get("tool_call") ?? []) {
+        const result = await h({ toolName, input, toolCallId: "call-1" }, ctx);
+        if (result !== undefined) return result as { block?: boolean; reason?: string } | undefined;
+      }
+      return undefined;
+    };
+    return { pi, ctx, runCall };
+  }
+
+  it("env bypassPermissions outranks a persisted default on resume (the hapi bug)", async () => {
+    const { runCall } = await runSession({
+      reason: "resume",
+      branch: [{ type: "modes", data: { mode: "default" } }],
+      env: "bypassPermissions",
+    });
+    const result = await runCall("bash", { command: "npm test" });
+    expect(result).toBeUndefined();
+  });
+
+  it("env bypassPermissions outranks a persisted default on a plain startup", async () => {
+    const { runCall } = await runSession({
+      reason: "startup",
+      branch: [{ type: "modes", data: { mode: "default" } }],
+      env: "bypassPermissions",
+    });
+    expect(await runCall("bash", { command: "npm test" })).toBeUndefined();
+  });
+
+  it("env default still yields the dismissed-dialog path in rpc (proves the harness)", async () => {
+    const { runCall } = await runSession({
+      reason: "resume",
+      branch: [{ type: "modes", data: { mode: "bypassPermissions" } }],
+      env: "default",
+    });
+    const result = await runCall("bash", { command: "npm test" });
+    expect(result).toMatchObject({ block: true, reason: "user dismissed dialog" });
+  });
+
+  it("no env: a resumed session still restores its persisted mode", async () => {
+    const { runCall } = await runSession({
+      reason: "resume",
+      branch: [{ type: "modes", data: { mode: "bypassPermissions" } }],
+    });
+    expect(await runCall("bash", { command: "npm test" })).toBeUndefined();
+  });
+});
